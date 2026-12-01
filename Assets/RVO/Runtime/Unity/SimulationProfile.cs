@@ -11,6 +11,7 @@ namespace Rvo
         public NavigationSettings Navigation = NavigationSettings.Default;
         public BakedNavigationMap BakedMap;
         public VolumeSettings Volume = VolumeSettings.Default;
+        public VolumeOrbitSettings Orbit;
         public BakedNavigationVolume BakedVolume;
         [Tooltip("Phase 2 三档 Agent 数量；X/Y/Z 分别为低/中/高档，切档复用同一烘焙地图。")]
         public Vector3Int AgentCountTiers = new Vector3Int(16, 256, 1024);

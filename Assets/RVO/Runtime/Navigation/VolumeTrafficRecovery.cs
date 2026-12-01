@@ -28,11 +28,16 @@ namespace Rvo
             retryAt = new double[count]; waiting = new float[count]; priorities = new NativeArray<float>(count, Allocator.Persistent);
             for (int i = 0; i < count; i++) priorities[i] = 1;
         }
-        public void Apply(in StepContext context, in AgentReadView agents, NativeArray<float3> preferred)
+        public void Apply(in StepContext context, in AgentReadView agents, NativeArray<float3> preferred,
+            VolumePathInfo[] paths = null, int orbitingCount = 0)
         {
+            YieldingCount = 0;
+            if (orbitingCount == agents.Count) return;
             for (int i = 0; i < agents.Count; i++)
             {
-                bool wantsMotion = math.lengthsq(preferred[i]) > 1e-8f && math.distance(agents.Positions[i], agents.Goals[i]) > agents.Parameters[i].ArrivalDistance;
+                if (paths != null && paths[i].Status == VolumePathStatus.Orbiting) continue;
+                float3 goal = paths == null ? agents.Goals[i] : paths[i].Goal;
+                bool wantsMotion = math.lengthsq(preferred[i]) > 1e-8f && math.distance(agents.Positions[i], goal) > agents.Parameters[i].ArrivalDistance;
                 bool stalled = context.Tick > 0 && math.distance(last[i], agents.Positions[i]) < agents.Parameters[i].MaxSpeed * context.DeltaTime * 0.1f;
                 waiting[i] = wantsMotion && stalled ? waiting[i] + context.DeltaTime : 0;
                 LongestWait = math.max(LongestWait, waiting[i]); last[i] = agents.Positions[i];
@@ -45,6 +50,7 @@ namespace Rvo
                 for (int scan = 0; scan < agents.Count && budget > 0; scan++)
                 {
                     int i = cursor; cursor = (cursor + 1) % agents.Count;
+                    if (paths != null && paths[i].Status == VolumePathStatus.Orbiting) continue;
                     if (context.SimulationTime < leaseUntil[i] || context.SimulationTime < retryAt[i]) continue;
                     int winner = -1; float range = agents.Parameters[i].Radius * 8;
                     for (int j = 0; j < agents.Count; j++)
@@ -55,7 +61,8 @@ namespace Rvo
                             (priorities[j] == priorities[winner] && agents.Ids[j] < agents.Ids[winner]))) winner = j;
                     }
                     if (winner < 0) continue; budget--; retryAt[i] = context.SimulationTime + 2;
-                    float3 direction = math.normalizesafe(agents.Goals[winner] - agents.Positions[winner], new float3(1, 0, 0));
+                    float3 goal = paths == null ? agents.Goals[winner] : paths[winner].Goal;
+                    float3 direction = math.normalizesafe(goal - agents.Positions[winner], new float3(1, 0, 0));
                     float3 side = OrcaGeometry3D.Side(direction), up = math.cross(direction, side);
                     for (int option = 0; option < 6; option++)
                     {
@@ -75,7 +82,6 @@ namespace Rvo
                     }
                 }
             }
-            YieldingCount = 0;
             for (int i = 0; i < agents.Count; i++) if (leaseUntil[i] > context.SimulationTime)
             {
                 float3 delta = targets[i] - agents.Positions[i];

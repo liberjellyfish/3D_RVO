@@ -25,6 +25,17 @@ namespace Rvo
         public int CoarseFallbacks { get; private set; }
         public long PathCapacityBytes { get; private set; }
         public VolumeTrafficRecovery Traffic { get; }
+        public bool OrbitEnabled => orbit != null;
+        public int JoiningCount => orbit?.JoiningCount ?? 0;
+        public int OrbitingCount => orbit?.OrbitingCount ?? 0;
+        public VolumeOrbitPhase OrbitPhase(int i)
+        {
+            if (orbit == null || orbit.OriginalArrivalTick(i) < 0) return VolumeOrbitPhase.OriginalGoal;
+            return paths[i].Status == VolumePathStatus.Orbiting ? VolumeOrbitPhase.Orbiting : VolumeOrbitPhase.Joining;
+        }
+        public long OriginalArrivalTick(int i) => orbit?.OriginalArrivalTick(i) ?? -1;
+        private const int LookAhead = 5, PointsPerAgent = LookAhead + 1;
+        private readonly VolumeOrbit orbit;
         private readonly IVolumePathfinder[] searches;
         private VolumeQuery coarseQuery;
         private readonly int[] active, queue;
@@ -44,7 +55,8 @@ namespace Rvo
         public VolumePathInfo Path(int i) => paths[i];
         public float3 Waypoint(int agent, int index) => waypoints[agent][index];
         public long FirstReadyTick(int agent) => firstReadyTicks[agent];
-        public VolumeNavigation(in VolumeSettings settings, NavigationVolume map, int count, ExecutionBackend backend = ExecutionBackend.Reference)
+        public VolumeNavigation(in VolumeSettings settings, NavigationVolume map, int count,
+            ExecutionBackend backend = ExecutionBackend.Reference, VolumeOrbitSettings orbitSettings = default)
         {
             Map = map; Settings = settings;
             paths = new VolumePathInfo[count]; waypoints = new float3[count][];
@@ -52,7 +64,7 @@ namespace Rvo
             searches = new IVolumePathfinder[math.min(count, settings.SearchSlots)]; active = new int[searches.Length];
             coarseSearch = new bool[searches.Length]; firstReadyTicks = new long[count];
             for (int i = 0; i < count; i++) firstReadyTicks[i] = -1;
-            scratch = new float3[settings.SearchCapacity + 2];
+            scratch = new float3[settings.SearchCapacity + 3];
             try
             {
                 if (settings.UseCoarseRoutes && settings.HeuristicWeight > 1 && map.Coarse != null) map.Coarse.PrepareLandmarks();
@@ -70,17 +82,51 @@ namespace Rvo
                         : new VolumePathfinder(settings.SearchCapacity);
                     active[i] = -1;
                 }
-                points = new NativeArray<float3>(count * 5, Allocator.Persistent); counts = new NativeArray<int>(count, Allocator.Persistent);
+                points = new NativeArray<float3>(count * PointsPerAgent, Allocator.Persistent); counts = new NativeArray<int>(count, Allocator.Persistent);
                 advances = new NativeArray<int>(count, Allocator.Persistent); penalties = new NativeArray<float4>(count, Allocator.Persistent);
                 Traffic = new VolumeTrafficRecovery(map, count);
+                if (orbitSettings.Enabled) orbit = new VolumeOrbit(orbitSettings, map, count);
             }
             catch { Dispose(); throw; }
         }
-        private void Request(int i, in StepContext context, in AgentReadView agents)
+
+        internal void PrepareOrbit(in AgentInitializationView agents) =>
+            orbit?.Prepare(agents, Map, searches[0], Settings, scratch);
+
+        private void CancelSearch(int i)
         {
             for (int slot = 0; slot < active.Length; slot++) if (active[slot] == i) active[slot] = -1;
+        }
+
+        private void ReleasePath(int i)
+        {
+            if (waypoints[i] == null) return;
+            PathCapacityBytes -= waypoints[i].Length * 12L;
+            ArrayPool<float3>.Shared.Return(waypoints[i]);
+            waypoints[i] = null;
+        }
+
+        private void BeginJoining(int i, in StepContext context, in AgentReadView agents)
+        {
+            CancelSearch(i);
+            var route = orbit.BeginJoining(i, context.Tick, out int count);
+            ReleasePath(i);
+            waypoints[i] = route;
+            PathCapacityBytes += route.Length * 12L;
+            if (firstReadyTicks[i] < 0) firstReadyTicks[i] = context.Tick;
+            penaltyUntil[i] = retryAt[i] = 0;
+            Traffic.Reset(i);
+            paths[i] = new VolumePathInfo { AgentId = agents.Ids[i], RequestId = ++RequestCount, MapVersion = Map.Version,
+                Goal = orbit.Entry(i), Count = count, Cursor = 1, RequestedTick = context.Tick,
+                ReadyTick = context.Tick, Status = VolumePathStatus.Ready };
+        }
+
+        private void Request(int i, in StepContext context, in AgentReadView agents)
+        {
+            CancelSearch(i);
             var p = new VolumePathInfo { AgentId = agents.Ids[i], RequestId = ++RequestCount, MapVersion = Map.Version,
-                Goal = agents.Goals[i], Cursor = 1, RequestedTick = context.Tick, ReadyTick = -1, Status = VolumePathStatus.Pending };
+                Goal = OrbitPhase(i) == VolumeOrbitPhase.Joining ? orbit.Entry(i) : agents.Goals[i],
+                Cursor = 1, RequestedTick = context.Tick, ReadyTick = -1, Status = VolumePathStatus.Pending };
             if (context.SimulationTime >= penaltyUntil[i] && Map.SegmentClear(agents.Positions[i], p.Goal))
             {
                 scratch[0] = agents.Positions[i]; scratch[1] = p.Goal; Store(i, 2);
@@ -94,7 +140,7 @@ namespace Rvo
         {
             if (waypoints[i] == null || waypoints[i].Length < count)
             {
-                if (waypoints[i] != null) { PathCapacityBytes -= waypoints[i].Length * 12L; ArrayPool<float3>.Shared.Return(waypoints[i]); }
+                ReleasePath(i);
                 waypoints[i] = ArrayPool<float3>.Shared.Rent(count); PathCapacityBytes += waypoints[i].Length * 12L;
             }
             Array.Copy(scratch, waypoints[i], count);
@@ -104,7 +150,26 @@ namespace Rvo
             dependency.Complete(); LastDirectPaths = 0;
             for (int i = 0; i < agents.Count; i++)
             {
-                var path = paths[i]; bool changed = math.any(path.Goal != agents.Goals[i]);
+                var phase = OrbitPhase(i);
+                if (phase == VolumeOrbitPhase.Orbiting) continue;
+                // A valid entry anywhere in the clear band can merge at its actual bearing.
+                // The assigned waypoint spreads approaches and defines the cross-section, not an angular lock.
+                if (phase == VolumeOrbitPhase.Joining && orbit.Settings.DistanceToBand(agents.Positions[i]) == 0)
+                {
+                    orbit.BeginOrbiting();
+                    Traffic.Reset(i);
+                    CancelSearch(i);
+                    var done = paths[i]; done.Status = VolumePathStatus.Orbiting; done.Count = done.Cursor = 0; paths[i] = done;
+                    ReleasePath(i);
+                    continue;
+                }
+                if (orbit != null && phase == VolumeOrbitPhase.OriginalGoal &&
+                    math.distance(agents.Positions[i], agents.Goals[i]) <= agents.Parameters[i].ArrivalDistance)
+                {
+                    BeginJoining(i, context, agents);
+                    continue;
+                }
+                var path = paths[i]; bool changed = phase == VolumeOrbitPhase.OriginalGoal && math.any(path.Goal != agents.Goals[i]);
                 if (changed) { penaltyUntil[i] = 0; Traffic.Reset(i); }
                 if (path.RequestId == 0 || changed || (path.Status == VolumePathStatus.Arrived && math.distance(agents.Positions[i], path.Goal) > agents.Parameters[i].ArrivalDistance))
                     Request(i, context, agents);
@@ -156,18 +221,27 @@ namespace Rvo
             }
             for (int i = 0; i < agents.Count; i++)
             {
-                var path = paths[i]; counts[i] = path.Status == VolumePathStatus.Ready ? math.min(5, path.Count - path.Cursor) : 0;
-                for (int p = 0; p < counts[i]; p++) points[i * 5 + p] = waypoints[i][path.Cursor + p];
+                var path = paths[i];
+                int at = i * PointsPerAgent;
+                points[at] = path.Goal;
+                if (path.Status == VolumePathStatus.Orbiting)
+                {
+                    counts[i] = -1;
+                    continue;
+                }
+                counts[i] = path.Status == VolumePathStatus.Ready ? math.min(LookAhead, path.Count - path.Cursor) : 0;
+                for (int p = 0; p < counts[i]; p++) points[at + 1 + p] = waypoints[i][path.Cursor + p];
                 penalties[i] = new float4(penaltyCenters[i], context.SimulationTime < penaltyUntil[i] ? agents.Parameters[i].Radius * 6 : 0);
             }
             var job = new FollowJob { Context = context, Agents = agents, Preferred = preferred, Points = points,
-                Counts = counts, Advances = advances, Query = Query, Penalties = penalties };
+                Counts = counts, Advances = advances, Query = Query, Penalties = penalties, Orbit = orbit?.Settings ?? default };
             if (context.Settings.Backend == ExecutionBackend.JobsBurst) job.Schedule(agents.Count, 32).Complete();
             else for (int i = 0; i < agents.Count; i++) job.Execute(i);
             PendingCount = ArrivedCount = FailedCount = 0;
             for (int i = 0; i < agents.Count; i++)
             {
                 var path = paths[i]; int advance = advances[i];
+                if (path.Status == VolumePathStatus.Orbiting) continue;
                 if (advance == -2) path.Status = VolumePathStatus.Arrived;
                 else if (advance == -1 && context.SimulationTime >= retryAt[i]) { path.RequestId = 0; retryAt[i] = context.SimulationTime + 0.5; }
                 else if (advance >= 0) path.Cursor += advance;
@@ -178,8 +252,8 @@ namespace Rvo
             }
             if (context.Settings.Avoidance == AvoidanceAlgorithm.ORCA)
             {
-                Traffic.Apply(context, agents, preferred);
-                int budget = 4;
+                Traffic.Apply(context, agents, preferred, orbit != null ? paths : null, OrbitingCount);
+                int budget = OrbitingCount == agents.Count ? 0 : 4;
                 for (int scanned = 0; scanned < agents.Count && budget > 0; scanned++)
                 {
                     int i = recoveryCursor; recoveryCursor = (recoveryCursor + 1) % agents.Count;
@@ -195,6 +269,7 @@ namespace Rvo
         private struct FollowJob : IJobParallelFor
         {
             public StepContext Context;
+            public VolumeOrbitSettings Orbit;
             [ReadOnly] public AgentReadView Agents;
             [ReadOnly] public NativeArray<float3> Points;
             [ReadOnly] public NativeArray<float4> Penalties;
@@ -205,9 +280,16 @@ namespace Rvo
             public void Execute(int i)
             {
                 Preferred[i] = float3.zero; Advances[i] = 0; float3 p = Agents.Positions[i]; var parameters = Agents.Parameters[i];
-                if (math.distance(p, Agents.Goals[i]) <= parameters.ArrivalDistance) { Advances[i] = -2; return; }
+                int at = i * PointsPerAgent;
+                if (Counts[i] < 0)
+                {
+                    Preferred[i] = VolumeOrbit.Preferred(Orbit, p, Points[at], parameters.MaxSpeed);
+                    return;
+                }
+                if (math.distance(p, Points[at]) <= parameters.ArrivalDistance) { Advances[i] = -2; return; }
                 if (Counts[i] == 0) return;
-                int at = i * 5, cursor = 0;
+                at++;
+                int cursor = 0;
                 if (!Query.SegmentClear(p, Points[at])) { Advances[i] = -1; return; }
                 while (cursor < Counts[i] - 1 && math.distance(p, Points[at + cursor]) < parameters.Radius * 0.25f &&
                     Query.SegmentClear(p, Points[at + cursor + 1])) cursor++;
@@ -219,6 +301,16 @@ namespace Rvo
                 float3 velocity = math.normalizesafe(direction + bias * OrcaGeometry3D.Side(direction)) * math.min(parameters.MaxSpeed, length / Context.DeltaTime);
                 if (!Query.SegmentClear(p, p + velocity * math.min(0.5f, length / parameters.MaxSpeed)))
                     velocity = direction * math.min(parameters.MaxSpeed, length / Context.DeltaTime);
+                float3 goal = Points[at - 1];
+                if (Orbit.Enabled && math.any(goal != Agents.Goals[i]))
+                {
+                    float distance = Orbit.DistanceToBand(p);
+                    if (distance < 2)
+                    {
+                        float blend = 0.35f * (1 - math.smoothstep(0, 2, distance));
+                        velocity = math.lerp(velocity, VolumeOrbit.Preferred(Orbit, p, goal, parameters.MaxSpeed), blend);
+                    }
+                }
                 Preferred[i] = velocity; Advances[i] = cursor;
             }
             private static bool Crosses(float3 a, float3 b, float4 region)
@@ -236,7 +328,7 @@ namespace Rvo
             if (coarseQuery.Nodes.IsCreated) coarseQuery.Nodes.Dispose(); coarseQuery = default;
             var query = Query; if (query.Nodes.IsCreated) query.Nodes.Dispose(); Query = default;
             if (points.IsCreated) points.Dispose(); if (counts.IsCreated) counts.Dispose();
-            if (advances.IsCreated) advances.Dispose(); if (penalties.IsCreated) penalties.Dispose(); Traffic?.Dispose();
+            if (advances.IsCreated) advances.Dispose(); if (penalties.IsCreated) penalties.Dispose(); Traffic?.Dispose(); orbit?.Dispose();
             for (int i = 0; i < waypoints.Length; i++) if (waypoints[i] != null) { ArrayPool<float3>.Shared.Return(waypoints[i]); waypoints[i] = null; }
         }
     }

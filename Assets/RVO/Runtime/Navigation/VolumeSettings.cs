@@ -30,7 +30,7 @@ namespace Rvo
         }
     }
 
-    public enum VolumePathStatus { Pending, Ready, Arrived, NoPath, InvalidEndpoint, CapacityExceeded }
+    public enum VolumePathStatus { Pending, Ready, Arrived, NoPath, InvalidEndpoint, CapacityExceeded, Orbiting }
     public struct VolumePathInfo
     {
         public int AgentId, RequestId, MapVersion, Count, Cursor;

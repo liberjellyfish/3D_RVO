@@ -49,7 +49,7 @@ namespace Rvo
                 if (query.HasValue) settings.NeighborSearch = query.Value;
                 if (avoidance.HasValue) settings.Avoidance = avoidance.Value;
                 var map = Profile.BakedVolume.Load(Profile.Volume, Profile.Scenario.VolumeClearanceRadius);
-                var modules = Phase3ModuleFactory.Create(settings, Profile.Scenario, Profile.Volume, map, out var navigation, out var solver);
+                var modules = Phase3ModuleFactory.Create(settings, Profile.Scenario, Profile.Volume, map, out var navigation, out var solver, Profile.Orbit);
                 World = new SimulationWorld(settings, Profile.Scenario, modules); Navigation = navigation; Solver = solver;
                 Metrics = new VolumeRunMetrics(settings.AgentCount);
                 Presenter?.Initialize(map, World.Snapshot); PublishSnapshot(); Present();
@@ -111,17 +111,21 @@ namespace Rvo
                 if (World != null)
                 {
                     GUILayout.BeginHorizontal(); for (int tier = 0; tier < 3; tier++) if (GUILayout.Button(Profile.CountForTier(tier).ToString())) requestedTier = tier; GUILayout.EndHorizontal();
-                    GUILayout.Label($"Current / first arrival: {Metrics.CurrentArrived} / {Metrics.FirstArrived}");
+                    if (Navigation.OrbitEnabled)
+                        GUILayout.Label($"Original goals {Metrics.FirstArrived}/{World.Settings.AgentCount} | joining {Navigation.JoiningCount} | orbiting {Navigation.OrbitingCount}");
+                    else GUILayout.Label($"Current / first arrival: {Metrics.CurrentArrived} / {Metrics.FirstArrived}");
                     GUILayout.Label($"First route ready: {World.Settings.AgentCount - Metrics.NeverReady} / {World.Settings.AgentCount}");
                     GUILayout.Label($"Pending {Navigation.PendingCount} | failed {Navigation.FailedCount} | expanded {Navigation.LastExpandedNodes}");
-                    GUILayout.Label($"Travelling {Mathf.Max(0,World.Settings.AgentCount-Navigation.PendingCount-Navigation.FailedCount-Metrics.CurrentArrived)} | arrived {Metrics.CurrentArrived}");
+                    if (!Navigation.OrbitEnabled)
+                        GUILayout.Label($"Travelling {Mathf.Max(0,World.Settings.AgentCount-Navigation.PendingCount-Navigation.FailedCount-Metrics.CurrentArrived)} | arrived {Metrics.CurrentArrived}");
                     GUILayout.Label($"Coarse routes {Navigation.CoarsePaths} | fine fallbacks {Navigation.CoarseFallbacks}");
                     GUILayout.Label($"Step {World.LastMetrics.TotalSimulationMilliseconds:F2} ms | wait max {Metrics.LongestWait:F1}s");
                     GUILayout.Label($"Safety scale {Solver.LastSafetyScale:F3} | limited {Solver.LastLimitedAgents} | pair tests {Solver.LastSafetyPairChecks}");
                     GUILayout.Label($"Yield {Navigation.Traffic.YieldingCount} | recovery replans {Navigation.RecoveryReplans}");
                     if (GUILayout.Button($"Query: {World.Settings.NeighborSearch}")) { query = World.Settings.NeighborSearch == NeighborSearchAlgorithm.BruteForce ? NeighborSearchAlgorithm.SpatialHash : NeighborSearchAlgorithm.BruteForce; reset = true; }
                     if (GUILayout.Button($"Backend: {World.Settings.Backend}")) { backend = World.Settings.Backend == ExecutionBackend.Reference ? ExecutionBackend.JobsBurst : ExecutionBackend.Reference; reset = true; }
-                    if (GUILayout.Button($"Avoidance: {World.Settings.Avoidance}")) { avoidance = World.Settings.Avoidance == AvoidanceAlgorithm.ORCA ? AvoidanceAlgorithm.None : AvoidanceAlgorithm.ORCA; reset = true; }
+                    if (Navigation.OrbitEnabled) GUILayout.Label("Avoidance: ORCA (required for orbit)");
+                    else if (GUILayout.Button($"Avoidance: {World.Settings.Avoidance}")) { avoidance = World.Settings.Avoidance == AvoidanceAlgorithm.ORCA ? AvoidanceAlgorithm.None : AvoidanceAlgorithm.ORCA; reset = true; }
                     if (World != null && World.Settings.Avoidance == AvoidanceAlgorithm.None) GUILayout.Label("STATIC ONLY: agent-agent collisions are not prevented.");
                     CollectQuality = GUILayout.Toggle(CollectQuality, "Independent O(N²) XYZ diagnostics");
                     if (CollectQuality) GUILayout.Label($"Swept pairs {Quality.SweptCollisionPairs} | invalid {Quality.InvalidAgents}");

@@ -57,9 +57,11 @@ namespace Rvo
             return to >= 0 && labels[to] > 0 && SegmentClear(Center(from), Center(to));
         }
         public bool PointClear(float3 p) => SegmentClear(p, p);
-        public bool SegmentClear(float3 a, float3 b)
+        public bool SegmentClear(float3 a, float3 b) => SegmentClear(a, b, 0);
+
+        internal bool SegmentClear(float3 a, float3 b, float extraClearance)
         {
-            float r = ClearanceRadius;
+            float r = ClearanceRadius + extraClearance;
             if (math.any(a <= Min + r) || math.any(a >= Max - r) || math.any(b <= Min + r) || math.any(b >= Max - r)) return false;
             for (int i = 0; i < Nodes.Length;)
             {

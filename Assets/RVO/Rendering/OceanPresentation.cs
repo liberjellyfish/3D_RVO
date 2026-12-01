@@ -40,15 +40,34 @@ namespace Rvo.Rendering
 
         public void SelectShot(int index)
         {
-            shot = (index % 3 + 3) % 3;
-            bool network=Fish!=null && Fish.GetComponent<VolumeSimulationBootstrap>()?.Profile?.Scenario.VolumeSpawns==VolumeSpawnPattern.DistributedRooms;
+            var profile = Fish != null ? Fish.GetComponent<VolumeSimulationBootstrap>()?.Profile : null;
+            int shotCount = profile != null && profile.Orbit.Enabled ? 5 : 3;
+            shot = (index % shotCount + shotCount) % shotCount;
+            bool network = profile?.Scenario.VolumeSpawns == VolumeSpawnPattern.DistributedRooms;
             Vector3[] eyes = network ? new[] { new Vector3(-92,74,-100),new Vector3(-34,6,-34),new Vector3(0,125,-0.1f) }
                 : new[] { new Vector3(-42,3,-29),new Vector3(-25,1,-9),new Vector3(-57,24,-53) };
             Vector3[] targets = network ? new[] { new Vector3(0,-2,0),new Vector3(0,0,0),new Vector3(0,0,0) }
                 : new[] { new Vector3(0,1,0),new Vector3(3,0,0),new Vector3(2,0,0) };
-            view.transform.position = eyes[shot]; view.transform.LookAt(targets[shot]);
+            Vector3 eye, targetPoint;
+            if (shot < 3) { eye = eyes[shot]; targetPoint = targets[shot]; }
+            else
+            {
+                var orbit = profile.Orbit;
+                var center = new Vector3(orbit.CenterXZ.x, orbit.CenterHeight, orbit.CenterXZ.y);
+                if (shot == 3)
+                {
+                    eye = center + orbit.Radius * new Vector3(-1.6f, 0.76f, -1.9f);
+                    targetPoint = center - Vector3.up * (orbit.VerticalHalfWidth * 0.75f);
+                }
+                else
+                {
+                    eye = center + orbit.Radius * new Vector3(0.56f, 0.22f, -1.32f);
+                    targetPoint = center + orbit.Radius * new Vector3(-0.68f, -0.04f, -0.46f);
+                }
+            }
+            view.transform.position = eye; view.transform.LookAt(targetPoint);
             var controls = cameraControls;
-            if (controls != null) { controls.StopFollowing(); controls.Pivot = targets[shot]; }
+            if (controls != null) { controls.StopFollowing(); controls.Pivot = targetPoint; }
             followedSlot = -1;
             if (shot == 1 && Fish != null && Fish.Poses.Count > 0)
             {
@@ -104,7 +123,8 @@ namespace Rvo.Rendering
 
         private void OnGUI()
         {
-            if (GUI.Button(new Rect(12,Screen.height-44,150,30),"Ocean camera " + (shot+1))) SelectShot(shot+1);
+            string shotLabel = shot == 3 ? "Orbit overview" : shot == 4 ? "Orbit side view" : "Ocean camera " + (shot+1);
+            if (GUI.Button(new Rect(12,Screen.height-44,150,30),shotLabel)) SelectShot(shot+1);
             if (DebugProxies != null && GUI.Button(new Rect(174,Screen.height-44,150,30),"Navigation proxies"))
                 DebugProxies.gameObject.SetActive(!DebugProxies.gameObject.activeSelf);
             if (GUI.Button(new Rect(336,Screen.height-44,180,30),"AA: "+aaLabel))

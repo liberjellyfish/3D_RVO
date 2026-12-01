@@ -28,6 +28,7 @@ namespace Rvo.Tests
             source.ResetSimulation();
             Assert.That(source.LastError,Is.Null);
             Assert.That(source.World.Settings.AgentCount,Is.EqualTo(2048));
+            Assert.That(source.Navigation.OrbitEnabled,Is.True);
             Assert.That(source.ShowHud,Is.True);
             Assert.That(source.Profile.Scenario.VolumeSpawns,Is.EqualTo(VolumeSpawnPattern.DistributedRooms));
             Assert.That(routes,Is.Not.Null); Assert.That(routes.ShowRoutes,Is.True);
@@ -46,6 +47,24 @@ namespace Rvo.Tests
             const string folder="Documentation/RVO/Verification/ReefNetwork2048";
             Directory.CreateDirectory(folder);
             File.WriteAllText(folder+"/presentation-state.txt",$"agents={source.World.Settings.AgentCount}\nHUD={source.ShowHud}\nplanner={source.Navigation.Name}\ncoarse={source.Profile.Volume.UseCoarseRoutes}\nweight={source.Profile.Volume.HeuristicWeight}\ntick={source.World.Tick}\nneverReady={source.Metrics.NeverReady}\nfailed={source.Navigation.FailedCount}\nvisibleSampleRoutes={visible}\n");
+
+            source.SetAgentTier(0);
+            Assert.That(source.World.Settings.AgentCount, Is.EqualTo(128));
+            for (int tick = 0; tick < 900 && source.Navigation.OrbitingCount == 0; tick++)
+            {
+                source.StepOnce(false);
+                if (tick % 30 == 0) yield return null;
+            }
+            Assert.That(source.LastError, Is.Null);
+            Assert.That(source.Navigation.OrbitingCount, Is.GreaterThan(0));
+            uint generation = source.Generation;
+            source.ResetSimulation();
+            Assert.That(source.LastError, Is.Null);
+            Assert.That(source.Generation, Is.EqualTo(generation + 1));
+            Assert.That(source.World.Tick, Is.Zero);
+            Assert.That(source.Navigation.JoiningCount, Is.Zero);
+            Assert.That(source.Navigation.OrbitingCount, Is.Zero);
+            Assert.That(source.Metrics.FirstArrived, Is.Zero);
             yield return SceneManager.UnloadSceneAsync(scene);
             yield return null; LogAssert.NoUnexpectedReceived();
         }

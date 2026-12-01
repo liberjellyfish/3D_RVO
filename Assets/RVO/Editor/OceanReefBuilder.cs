@@ -129,6 +129,7 @@ namespace Rvo.Editor
             profile.Scenario.Radius=0.65f; profile.Scenario.MaxSpeed=5; profile.Scenario.Extent=96;
             profile.Scenario.VolumeSizeVariation=0.3f; profile.Scenario.VolumeSpeedVariation=0.25f;
             profile.Scenario.VolumeSpawns=VolumeSpawnPattern.DistributedRooms;
+            profile.Orbit = VolumeOrbitSettings.Reef;
             profile.AgentCountTiers=new Vector3Int(128,1024,2048);
             var map=VolumeBake.Bake(profile.Volume,profile.Scenario.VolumeClearanceRadius,proxies.ToArray());
             string bytes=Folder+"/ReefNavigation.bytes";

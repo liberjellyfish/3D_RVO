@@ -34,14 +34,16 @@ namespace Rvo
             CurrentArrived = NeverReady = 0; float dt = world.Settings.FixedDeltaTime;
             for (int i = 0; i < agents.Count; i++)
             {
-                var path = navigation.Path(i);
                 if (firstReady[i] < 0 && navigation.FirstReadyTick(i) >= 0) firstReady[i] = navigation.FirstReadyTick(i);
                 if (firstReady[i] < 0) NeverReady++;
                 bool arrived = math.distance(agents.Positions[i], agents.Goals[i]) <= agents.Parameters[i].ArrivalDistance;
-                if (arrived)
+                if (arrived) CurrentArrived++;
+                long originalArrival = navigation.OrbitEnabled ? navigation.OriginalArrivalTick(i) : arrived ? world.Tick : -1;
+                if (firstArrival[i] < 0 && originalArrival >= 0)
                 {
-                    CurrentArrived++;
-                    if (firstArrival[i] < 0) { firstArrival[i] = world.Tick; FirstArrived++; }
+                    firstArrival[i] = originalArrival;
+                    FirstArrived++;
+                    if (FirstArrived == agents.Count) AllFirstArrivalSeconds = originalArrival * (double)dt;
                 }
                 waiting[i] = firstReady[i] >= 0 && !arrived && math.length(agents.Velocities[i]) < agents.Parameters[i].MaxSpeed * 0.1f ? waiting[i] + dt : 0;
                 LongestWait = math.max(LongestWait, waiting[i]);
@@ -53,7 +55,6 @@ namespace Rvo
                     if ((previous.Positions[i].x < x) != (agents.Positions[i].x < x)) PortalCrossings++;
                 }
             }
-            if (FirstArrived == agents.Count && double.IsNaN(AllFirstArrivalSeconds)) AllFirstArrivalSeconds = world.Tick * (double)dt;
             if (CurrentArrived == agents.Count && double.IsNaN(AllCurrentArrivalSeconds)) AllCurrentArrivalSeconds = world.Tick * (double)dt;
             LimitedAgentTicks += solver.LastLimitedAgents; ManagedBytes += world.LastMetrics.ManagedAllocatedBytes;
         }

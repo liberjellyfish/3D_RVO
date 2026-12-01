@@ -8,7 +8,7 @@
 2. 打开 [Assets/RVO/Demo/OceanReef/OceanReefLive.unity](../../Assets/RVO/Demo/OceanReef/OceanReefLive.unity)，进入 Play；菜单 **Tools → RVO → Open Reef Presentation** 也会打开并运行。
 3. 当前场景默认真实 Full3D / ORCA / SpatialHash / JobsBurst，2048 agents，192³、0.5 m 体素，96 m 范围、48 个障碍代理。数量档位是 **128 / 1024 / 2048**。
 4. 左侧 HUD 可暂停、单步、重置、切档位、查询或后端，并显示路径等待、行进/到达、粗细图统计、Tick、仿真秒、耗时和掉 Tick。切换这些运行模式会重新创建世界。
-5. 底部切总览/跟拍/俯视、显示导航代理、切 None/SMAA/TAA 候选；右下角开关 18 条实际剩余路径。默认 SMAA。
+5. 底部镜头按钮切换总览、跟拍、俯视、环游总览和环游侧视。旁边可以切换导航代理与抗锯齿。右下角开关 18 条实际剩余路径。
 6. 右键旋转、滚轮缩放、中键平移。需要算法细节可改开 [Phase3_Volume](../../Assets/RVO/Demo/Phase3_Volume.unity)，用球体、路径、体素切片和速度空间平面观察。
 
 `EditorBuildSettings` 默认仍是 SampleScene。编辑器直接打开上述场景即可；若要构建 Player，需要显式选择演示场景或使用已有的 Phase 4 专用构建菜单，不能依赖默认 Build Settings 得到 Reef 展示。
@@ -40,6 +40,9 @@
 | 文档 | 用途 |
 | --- | --- |
 | **[ARCHITECTURE.md](ARCHITECTURE.md)** | 当前整体说明：目录/依赖、启动、Tick、数据所有权、寻路、避障、安全、GPU、水下渲染、阅读切口 |
+| **[3D_SIMULATION_DEEP_DIVE.md](3D_SIMULATION_DEEP_DIVE.md)** | 三维非渲染主线的详细讲解：双缓冲、预处理、预算调度、A* 优化、空间哈希、ORCA、同步扫掠安全与拥塞恢复；含公式、示例和源码索引 |
+| **[REEF_ORBIT.md](REEF_ORBIT.md)** | 鱼群环游的状态交接、入口分配、几何检查和速度控制 |
+| [VERIFICATION_REEF_ORBIT.md](VERIFICATION_REEF_ORBIT.md) | 环游功能的总体、分档和实景验证汇总 |
 | [VALIDATION.md](VALIDATION.md) | 测试分类、当前复现入口、计时与质量口径 |
 | [DOCUMENTATION_CLEANUP.md](DOCUMENTATION_CLEANUP.md) | 本次删除/合并依据及历史文档使用方式 |
 | [VERIFICATION_REEF_NETWORK2048.md](VERIFICATION_REEF_NETWORK2048.md) | 当前 96 m、多通口、2048 布局的测试、流量与 CPU 测量 |
@@ -62,6 +65,6 @@
 
 ## 当前结果与边界
 
-已保存的 2048 正式三次报告记录：全员在约 35.3 秒仿真时间到达，CPU Tick P95 12.830–13.014 ms，逐 Tick 静态扫掠违规为 0，每 30 Tick 抽样成对碰撞为 0；详见 [报告](VERIFICATION_REEF_NETWORK2048.md)。这是 Editor 纯仿真数据，不能解释为整帧/GPU FPS。本次文档整理未重新运行这些测试。
+开启环游后，2048 条鱼约在 52.17 秒仿真时间全部入环，并各自持续绕满一圈。分档、逐 Tick 安全检查和实景帧数据见 [环游验证汇总](VERIFICATION_REEF_ORBIT.md)。加入环游之前的三次运行见 [多通路基线](VERIFICATION_REEF_NETWORK2048.md)。
 
 核心仍采用有界、静态、保守 AABB 体素图、球体代理和瞬时速度模型。三维支持 None/ORCA，None 只保护静态障碍；局部恢复没有普遍无死锁保证。渲染支持单 Base Camera、非 XR、单采样 Mesh 主线，TAA/卡片/纹理动画仍有候选范围与验收限制。详细边界见 [架构第 15 节](ARCHITECTURE.md#reading)。

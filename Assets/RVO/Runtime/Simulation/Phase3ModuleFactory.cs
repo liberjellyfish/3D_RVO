@@ -7,21 +7,24 @@ namespace Rvo
     public static class Phase3ModuleFactory
     {
         public static SimulationModules Create(in SimulationSettings settings, in ScenarioSettings scenario,
-            in VolumeSettings volumeSettings, NavigationVolume map, out VolumeNavigation navigation, out VolumeAvoidanceSolver solver)
+            in VolumeSettings volumeSettings, NavigationVolume map, out VolumeNavigation navigation, out VolumeAvoidanceSolver solver,
+            VolumeOrbitSettings orbit = default)
         {
             settings.Validate(); scenario.Validate(settings.AgentCount); volumeSettings.Validate(scenario.VolumeClearanceRadius);
             if (settings.Dimension != SimulationDimension.Full3D || (settings.Avoidance != AvoidanceAlgorithm.None && settings.Avoidance != AvoidanceAlgorithm.ORCA))
                 throw new NotSupportedException("Phase 3 requires Full3D + None (static-only) or ORCA.");
             if (settings.NeighborSearch == NeighborSearchAlgorithm.KdTree) throw new NotSupportedException("XYZ KDTree is not implemented; use BruteForce or SpatialHash.");
+            if (orbit.Enabled && settings.Avoidance != AvoidanceAlgorithm.ORCA)
+                throw new NotSupportedException("Volume orbit requires ORCA dynamic avoidance.");
             if (map == null || map.Resolution != volumeSettings.Resolution || map.CellSize != volumeSettings.CellSize ||
                 math.abs(map.ClearanceRadius - scenario.VolumeClearanceRadius - volumeSettings.SafetyMargin) > 1e-6f) throw new ArgumentException("Baked volume does not match the profile. Re-bake after changing size variation.");
-            navigation = new VolumeNavigation(volumeSettings, map, settings.AgentCount, settings.Backend); solver = null;
+            navigation = new VolumeNavigation(volumeSettings, map, settings.AgentCount, settings.Backend, orbit); solver = null;
             try
             {
                 solver = new VolumeAvoidanceSolver(navigation, settings.AgentCount, settings.MaxNeighbors);
                 INeighborSearch neighbors = settings.NeighborSearch == NeighborSearchAlgorithm.BruteForce
                     ? (INeighborSearch)new BruteForceNeighborSearch() : new SpatialHashNeighborSearch3D();
-                return new SimulationModules(new VolumeScenarioInitializer(map), navigation, neighbors, solver, new VolumeEulerIntegrator());
+                return new SimulationModules(new VolumeScenarioInitializer(map, navigation), navigation, neighbors, solver, new VolumeEulerIntegrator());
             }
             catch { solver?.Dispose(); navigation.Dispose(); throw; }
         }
@@ -29,8 +32,10 @@ namespace Rvo
     internal sealed class VolumeScenarioInitializer : StatelessModule, IScenarioInitializer
     {
         private readonly NavigationVolume map;
+        private readonly VolumeNavigation navigation;
         public override string Name => "Baked XYZ spawn sampling";
-        public VolumeScenarioInitializer(NavigationVolume map) { this.map = map; }
+        public VolumeScenarioInitializer(NavigationVolume map, VolumeNavigation navigation = null)
+        { this.map = map; this.navigation = navigation; }
         public void Initialize(in SimulationSettings settings, in ScenarioSettings scenario, in AgentInitializationView initialization)
         {
             var a = initialization; var random = new Unity.Mathematics.Random(scenario.Seed);
@@ -56,6 +61,7 @@ namespace Rvo
                     a.Goals[i] = Pick(a.Goals, a.Parameters, i, i % 2 != 0, radius, ref random);
                 }
             }
+            navigation?.PrepareOrbit(a);
         }
         private float3 PickRoom(NativeArray<float3> points, NativeArray<AgentParameters> parameters,
             int count, int room, float radius, ref Unity.Mathematics.Random random)

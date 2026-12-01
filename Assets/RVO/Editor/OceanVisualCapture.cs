@@ -18,6 +18,11 @@ namespace Rvo.Editor
         private static bool configuredShot;
         private static RenderTexture target;
         private static int renderedFrame = -1;
+        private static int captureTick;
+        private static bool fixedTickCapture;
+        private static readonly double[] frameSamples = new double[90];
+        private static double previousFrameTime;
+        private static int fixedTickFrames;
         static OceanVisualCapture() { EditorApplication.update += Update; }
 
         [MenuItem("Tools/RVO/Open Reef Presentation")]
@@ -64,13 +69,26 @@ namespace Rvo.Editor
                 if (!configuredShot)
                 {
                     configuredShot=true;
+                    int.TryParse(Argument("-rvo-capture-tick", "0"), out captureTick);
+                    fixedTickCapture = captureTick > 0;
                     if (int.TryParse(Argument("-rvo-shot","-1"),out int shot) && shot >= 0)
                         fish.ViewCamera.GetComponent<OceanPresentation>()?.SelectShot(shot);
                     fish.ViewCamera.GetComponent<OceanPresentation>()?.SetAA(Argument("-rvo-aa","SMAA"));
                     ConfigureStudy(fish,source);
-                    Application.targetFrameRate=30;
+                    Application.targetFrameRate = fixedTickCapture ? -1 : 30;
+                    if (fixedTickCapture) { QualitySettings.vSyncCount = 0; fish.AutoRender = false; }
                     target=new RenderTexture(1280,720,24,RenderTextureFormat.ARGB32,RenderTextureReadWrite.sRGB);
                     fish.ViewCamera.targetTexture=target; fish.ViewCamera.enabled=false;
+                }
+                if (captureTick > 0 && source?.World != null)
+                {
+                    source.Paused = true;
+                    for (int step = 0; step < 24 && source.World != null && source.World.Tick < captureTick; step++) source.StepOnce(false);
+                    if (source.LastError != null) throw new InvalidOperationException(source.LastError);
+                    started = EditorApplication.timeSinceStartup;
+                    if (source.World.Tick < captureTick) return;
+                    captureTick = 0;
+                    source.Paused = false;
                 }
                 // 持续出帧，使显示历史和 AA 真正运行；每隔四秒只做一次 PNG 读回。
                 if (renderedFrame != Time.frameCount)
@@ -78,12 +96,27 @@ namespace Rvo.Editor
                     fish.Render();
                     RenderPipeline.SubmitRenderRequest(fish.ViewCamera,new RenderPipeline.StandardRequest { destination=target });
                     renderedFrame=Time.frameCount;
+                    if (fixedTickCapture)
+                    {
+                        double now = EditorApplication.timeSinceStartup;
+                        int sample = fixedTickFrames++ - 12;
+                        if (sample >= 0 && sample < frameSamples.Length)
+                            frameSamples[sample] = 1000 * (now - previousFrameTime);
+                        previousFrameTime = now;
+                    }
                 }
-                if (EditorApplication.timeSinceStartup - started < 4 * (captured + 1)) return;
+                if (fixedTickCapture ? fixedTickFrames < frameSamples.Length + 12 :
+                    EditorApplication.timeSinceStartup - started < 4 * (captured + 1)) return;
                 Capture(Path.Combine(output, $"live-{captured:00}.png"));
                 File.AppendAllText(Path.Combine(output, "capture.txt"),
-                    $"{DateTime.UtcNow:O} frame={Time.frameCount} tick={source?.World?.Tick} agents={fish.Poses.Count} camera={fish.ViewCamera.transform.position} api={SystemInfo.graphicsDeviceType}\n");
-                if (++captured < 3) return;
+                    $"{DateTime.UtcNow:O} frame={Time.frameCount} tick={source?.World?.Tick} agents={fish.Poses.Count} orbiting={source?.Navigation?.OrbitingCount} camera={fish.ViewCamera.transform.position} api={SystemInfo.graphicsDeviceType}\n");
+                if (fixedTickCapture)
+                {
+                    Array.Sort(frameSamples);
+                    File.AppendAllText(Path.Combine(output, "capture.txt"), FormattableString.Invariant(
+                        $"editor_frame_samples={frameSamples.Length} p50_ms={frameSamples[44]:F3} p95_ms={frameSamples[85]:F3} viewport=1280x720 gpu={SystemInfo.graphicsDeviceName}\n"));
+                }
+                if (++captured < (fixedTickCapture ? 1 : 3)) return;
                 fish.ViewCamera.targetTexture=null; target.Release(); UnityEngine.Object.DestroyImmediate(target);
                 SessionState.EraseString(Key); EditorApplication.Exit(0);
             }

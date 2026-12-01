@@ -78,5 +78,13 @@ MonoBehaviour:
     HeuristicWeight: 1.5
     UseCoarseRoutes: 1
     AcceptanceTicks: 18000
+  Orbit:
+    Enabled: 1
+    CenterXZ: {x: 0, y: 0}
+    Radius: 28
+    RadialHalfWidth: 7
+    CenterHeight: 42
+    VerticalHalfWidth: 4
+    AngularSpeed: 0.09
   BakedVolume: {fileID: 11400000, guid: 0ffced994576b8c4d8e25cedf4d9c097, type: 2}
   AgentCountTiers: {x: 128, y: 1024, z: 2048}
